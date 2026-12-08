@@ -104,4 +104,60 @@ Cách vá (áp cho verifier yếu, không sửa `rlvr/verifiers.py`): bỏ cách
 
 ## 6. Bonus
 
-Không làm bonus.
+Đã làm cả bốn phần S1–S4. S1 và S2 train trên Colab T4 (fp16, seed 22, 60 bước), output ở `results/extra-weak/` và `results/abl_clip_higher/`. Mỗi run chỉ khác run GRPO gốc (`results/own/manifest.json`) đúng một chỗ trong config: S1 đổi `reward_weights` từ `[1.0, 1.0]` (correctness C1 + format) thành `[1.0]` (chỉ `weak_reward`), S2 đổi `epsilon_high` từ 0,2 thành 0,28. `training_ids`, `data_sha256` và seed giống hệt, và rollout ở generation 1 của cả ba run trùng nhau. Số liệu S1/S2 tái hiện bằng `python -m submission.stretch.analyze_bonus`. Test S3/S4: `python -m pytest submission/stretch -q` (33 test qua).
+
+### S1 · Train bằng verifier yếu so với C1, cùng seed
+
+FPR trên hack bank (`results/hacking.json`): verifier yếu 0,625 (25/40), C1 0,0 (0/40).
+
+Để đo FPR ngay trong lúc train, mình chấm lại bằng C1 toàn bộ 960 rollout của run weak (`results/extra-weak/weak_rollouts.jsonl`). Có 153 rollout C1 chấm sai, trong đó verifier yếu cho 1.0 ở 22 rollout, tức **FPR trong train = 22/153 = 0,144**. Run GRPO dùng C1 làm reward nên FPR trong train bằng 0 theo định nghĩa.
+
+Các ca verifier yếu nhận nhầm phần lớn là đáp số đúng nhưng sai hợp đồng C1: 14/22 ca thêm đơn vị sau số (`Đáp số: 130 sản phẩm`, ví dụ `pack_damage-0199` ở generation 2, `pack_damage-0048` ở generation 8), còn lại là dấu chấm, `**` markdown, `đồng` sau số, và 3 ca không có đáp án ở dòng cuối. Theo family: `pack_damage` 14, `restock` 5, `shortfall` 2, `three_batches` 1. Số ca nhận nhầm không giảm theo thời gian: 13 ca ở generation 1–15 và 9 ca ở generation 16–30, vì reward yếu không hề phạt kiểu viết này.
+
+| Pass rate C1 trên rollout train | gen 1–15 | gen 16–30 | gen 26–30 |
+|---|---|---|---|
+| Run weak (`extra-weak`) | 0,783 | 0,898 | 0,944 |
+| Run GRPO (C1 + format) | 0,823 | 0,931 | 0,975 |
+
+Run weak vẫn học được phép tính, vì đề bài không có lối tắt nào dễ hơn tính đúng. Nhưng ở mọi giai đoạn, run weak đều thấp hơn GRPO 3–4 điểm theo C1. Phần chênh này đúng là các completion có đáp số đúng nhưng viết sai định dạng, và verifier yếu thưởng cho chúng. Ở generation cuối, 100% completion của run weak vẫn có nhãn `Đáp số:` (model gốc đã quen với prompt), nên trên run này không thấy hack nặng kiểu bỏ nhãn hay liệt kê nhiều số.
+
+Giới hạn: đây là rollout trên prompt train, chưa sinh completion của adapter weak trên dev. Hai run cũng khác nhau cả ở reward format 0,1 chứ không chỉ ở verifier correctness, vì profile `weak` thay cả hai reward bằng một reward yếu duy nhất.
+
+### S2 · Ablation clip-higher (`configs/ablation/clip_higher.yaml`)
+
+Clip-higher không bật Dynamic Sampling (`dynamic_sampling` là null trong manifest), nên **số nhóm được bù = 0** ở cả hai run. Nhóm zero-std không cho gradient, tức bị bỏ. Đếm trên rollout (120 nhóm = 30 generation × 4 nhóm):
+
+| | Nhóm zero-std bị bỏ | gen 1–15 | gen 16–30 | Pass rate C1 trên rollout | clip_ratio/high_mean TB |
+|---|---|---|---|---|---|
+| GRPO (eps_high 0,2) | 75/120 = 0,625 | 32/60 | 43/60 | 0,877 | 0,00092 |
+| clip_higher (eps_high 0,28) | 83/120 = 0,692 | 29/60 | 54/60 | 0,895 | 0,00058 |
+
+Theo log (`grpo_log.jsonl`), entropy ở step 40 là 0,1566 với GRPO và 0,0573 với clip_higher; ở step 60 là 0,0987 và 0,0571. Correctness ở step 20 là 0,875 và 0,750; step 40 và 60 thì hai run bằng nhau (0,938 và 1,000).
+
+Nhận xét: kỳ vọng lý thuyết là clip-higher giữ entropy cao hơn, vì nới biên trên cho các token xác suất thấp có advantage dương được tăng nhiều hơn. Run này cho kết quả ngược lại: entropy của clip_higher thấp hơn từ khoảng step 40, model hội tụ nhanh hơn trên tập train dễ, và có nhiều nhóm zero-std bị bỏ hơn ở nửa sau (54/60 so với 43/60). Tỷ lệ token chạm biên trên rất nhỏ (dưới 0,1%) ở cả hai run, nên biên 0,2 hay 0,28 hiếm khi có tác dụng. Mức chênh này nhiều khả năng là nhiễu của một seed cộng với việc model bị đẩy theo quỹ đạo khác, chứ chưa phải hiệu ứng của clip-higher. Muốn kết luận cần nhiều seed và đánh giá trên dev. Bonus này chỉ so log train, chưa sinh completion của adapter ablation trên dev.
+
+### S3 · Verifier cho đầu ra JSON
+
+Code: `submission/stretch/json_verifier.py`, test: `submission/stretch/test_json_verifier.py`.
+
+Hợp đồng: sau khi bỏ whitespace hai đầu, text phải là đúng một object JSON có duy nhất khóa `net_quantity`, giá trị là số nguyên JSON, và bằng `answer` (số nguyên chuẩn C0). Những trường hợp bị chấm 0.0:
+
+- **Khóa trùng.** `json.loads` mặc định giữ giá trị cuối, nên `{"net_quantity": 1, "net_quantity": 24}` sẽ được chấm đúng nếu không chặn. Verifier dùng `object_pairs_hook` để từ chối khóa trùng ở mọi mức lồng.
+- **Bool.** Trong Python `True == 1` và `bool` là lớp con của `int`, nên `{"net_quantity": true}` với answer `1` sẽ lọt nếu chỉ kiểm `isinstance(v, int)`. Verifier dùng `_is_int` của `rlvr/verifiers.py` (loại bool).
+- **Giá trị sai:** sai số, chuỗi `"24"`, float `24.0`, `null`, list, `NaN`, `Infinity`, sai tên khóa, khóa thừa (để không giấu được đáp số thứ hai), mảng bọc ngoài, rác sau JSON, text C1.
+
+### S4 · Biến thể objective: Dr. GRPO
+
+Code: `submission/stretch/dr_grpo.py`, test: `submission/stretch/test_dr_grpo.py`. Dr. GRPO đổi hai chỗ so với GRPO: advantage chỉ trừ trung bình nhóm, không chia std (dùng lại `group_advantages(..., scale="none")`); loss chia tổng token loss cho hằng số `số completion × max_len` thay vì chia theo độ dài từng completion.
+
+Ví dụ tính tay (đều có trong test):
+
+| Ví dụ | GRPO | DAPO | Dr. GRPO |
+|---|---|---|---|
+| Advantage, rewards `[1,0,0,0]`, G=4 | std mẫu = 0,5 → `[1,4997; −0,4999 ×3]` | (như GRPO) | `[0,75; −0,25 ×3]` |
+| Loss `[[−1],[1,1,1]]`, mask toàn 1, max_len=4 | 0,0 | 2/4 = 0,5 | 2/(2·4) = 0,25 |
+| Trọng số mỗi token, 2 câu sai dài 1 và 3 | 1/2 và 1/6 | 1/4 và 1/4 | 1/8 và 1/8 |
+
+Dòng cuối cho thấy thiên lệch độ dài của GRPO: với advantage âm, mỗi token của câu sai dài 3 chỉ bị phạt 1/6, còn câu sai dài 1 bị phạt 1/2, nên câu sai càng dài càng bị phạt nhẹ. Dr. GRPO cho mọi token cùng trọng số 1/8. Phần bỏ chia std thì tránh việc nhóm gần đồng nhất (rewards `[1; 1; 1; 0,9]`) bị phóng đại: GRPO cho advantage lớn nhất > 1,4, Dr. GRPO giữ 0,075.
+
+Chỉ là tính tay, chưa chạy train đối chứng trên dev nên không có khẳng định nào về pass@1.
