@@ -1,5 +1,23 @@
 """Scalar exercises for grouped policy objectives."""
 
+import math
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_real(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _sample_std(values):
+    n = len(values)
+    if n < 2:
+        return 0.0
+    mean = math.fsum(values) / n
+    return math.sqrt(math.fsum((v - mean) ** 2 for v in values) / (n - 1))
+
 
 def group_advantages(rewards: list[float], G: int, scale: str = "group",
                      eps: float = 1e-4) -> tuple[list[float], float]:
@@ -26,7 +44,26 @@ def group_advantages(rewards: list[float], G: int, scale: str = "group",
     #        mẫu số: group -> std_g + eps, batch -> batch_std + eps, none -> 1
     #        advantage_i = (r_i - mean_g) / mẫu số   (mẫu số = 0 -> 0)
     # 4. return (advantages, số nhóm zero-std / số nhóm)
-    raise NotImplementedError("TODO CP2: group_advantages")
+    if not isinstance(rewards, list) or not all(_is_real(r) for r in rewards):
+        raise ValueError("rewards phải là list số hữu hạn.")
+    if not _is_int(G) or G <= 0 or len(rewards) % G:
+        raise ValueError("G phải là int dương chia hết độ dài.")
+    if not _is_real(eps) or eps < 0:
+        raise ValueError("eps phải hữu hạn, không âm.")
+    if scale not in ("group", "batch", "none"):
+        raise ValueError(f"scale sai: {scale!r}")
+    if not rewards:
+        return [], 0.0
+    batch_std = _sample_std(rewards)
+    advantages, zero = [], 0
+    for start in range(0, len(rewards), G):
+        group = rewards[start:start + G]
+        mean = math.fsum(group) / G
+        std = batch_std if scale == "batch" else _sample_std(group)
+        zero += std <= 1e-8
+        denom = 1.0 if scale == "none" else std + eps
+        advantages.extend(0.0 if denom == 0 else (r - mean) / denom for r in group)
+    return advantages, zero / (len(rewards) // G)
 
 
 def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
@@ -43,7 +80,12 @@ def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
     # 1. Kiểm tra miền -> ValueError. eps_high None -> dùng eps_low.
     # 2. clipped = clamp(ratio, 1 - eps_low, 1 + eps_high)
     # 3. return -min(ratio * adv, clipped * adv)
-    raise NotImplementedError("TODO CP2: clipped_token_loss")
+    eps_high = eps_low if eps_high is None else eps_high
+    if not (_is_real(ratio) and ratio >= 0 and _is_real(adv)
+            and _is_real(eps_low) and eps_low >= 0 and _is_real(eps_high) and eps_high >= 0):
+        raise ValueError("ratio, adv, epsilon ngoài miền.")
+    clipped = min(max(ratio, 1 - eps_low), 1 + eps_high)
+    return float(-min(ratio * adv, clipped * adv))
 
 
 def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_type: str) -> float:
@@ -63,4 +105,20 @@ def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_typ
     # 2. kept_i = các token loss của completion i có mask = 1
     # 3. grpo: trung bình mỗi completion (rỗng -> 0), rồi trung bình các completion
     #    dapo: tổng mọi token giữ lại / tổng số token giữ lại (0 token -> 0.0)
-    raise NotImplementedError("TODO CP2: aggregate_loss")
+    if loss_type not in ("grpo", "dapo"):
+        raise ValueError(f"loss_type sai: {loss_type!r}")
+    if not isinstance(per_token, list) or not isinstance(mask, list) or len(per_token) != len(mask):
+        raise ValueError("per_token và mask phải cùng số hàng.")
+    kept = []
+    for losses, bits in zip(per_token, mask):
+        if not isinstance(losses, list) or not isinstance(bits, list) or len(losses) != len(bits):
+            raise ValueError("Mỗi hàng phải cùng độ dài.")
+        if not all(_is_real(x) for x in losses) or not all(_is_int(b) and b in (0, 1) for b in bits):
+            raise ValueError("Token loss phải hữu hạn, mask chỉ 0/1.")
+        kept.append([x for x, b in zip(losses, bits) if b == 1])
+    if not kept:
+        return 0.0
+    if loss_type == "grpo":
+        return math.fsum(math.fsum(row) / len(row) if row else 0.0 for row in kept) / len(kept)
+    total = sum(len(row) for row in kept)
+    return math.fsum(x for row in kept for x in row) / total if total else 0.0
