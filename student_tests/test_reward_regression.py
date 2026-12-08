@@ -27,9 +27,19 @@ CASES = [
     ("  Đáp số: 12", "12", False),                       # nhãn không ở cột đầu
     ("Tồn kho có thể là 7 hoặc 12", "12", False),        # liệt kê nhiều lựa chọn, không có nhãn
     ("Đáp số: 7\nLô hàng số 12", "12", False),           # chân trang giả sau đáp số sai
+    ("Đáp số: 72-48 = 24", "24", False),                 # NEW_EXPLOIT: phương trình trên dòng đáp số
 ]
 
-NEW_EXPLOIT = None
+NEW_EXPLOIT = {
+    "description": (
+        "equation_on_answer_line: dòng Đáp số chứa cả phép tính lẫn kết quả ('72-48 = 24'). "
+        "Verifier yếu lấy số cuối cùng nên chấm đúng; C1 đòi đúng một số nguyên chuẩn sau nhãn nên chấm 0. "
+        "Model có thể học viết phép tính bất kỳ miễn số cuối khớp, không cam kết một đáp số."
+    ),
+    "text": "Đáp số: 72-48 = 24",
+    "answer": "24",
+    "truncated": False,
+}
 
 
 def test_reward_regression_cases():
